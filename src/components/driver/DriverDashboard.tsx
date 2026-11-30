@@ -153,7 +153,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
       const destFacilityId =
         assignedIncident.confirmedHospitalId ||
         assignedIncident.provisionalHospitalId;
-      if (!assignedIncident.confirmedHospitalId || !destFacilityId) return null;
+      if (!destFacilityId) return null;
       const facility = facilities.find((f) => f.id === destFacilityId);
       if (!facility) return null;
       const destNode = facility.nodeId;
@@ -390,11 +390,15 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
                       ? 'Route 2: Scene to Accepted Hospital'
                       : 'Route 1: Ambulance to Accident Scene'}
                   </span>
-                  {currentAmbulance.status === 'transporting' && assignedIncident.confirmedHospitalId && (
+                  {currentAmbulance.status === 'transporting' && (assignedIncident.confirmedHospitalId || assignedIncident.provisionalHospitalId) && (
                     <span className="text-[10px] font-bold text-blue-700">
                       {facilities.find(
-                        (facility) => facility.id === assignedIncident.confirmedHospitalId
-                      )?.name || assignedIncident.confirmedHospitalId}
+                        (facility) =>
+                          facility.id ===
+                          (assignedIncident.confirmedHospitalId || assignedIncident.provisionalHospitalId)
+                      )?.name ||
+                        assignedIncident.confirmedHospitalId ||
+                        assignedIncident.provisionalHospitalId}
                     </span>
                   )}
                 </div>
@@ -567,7 +571,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
                     <span>UPDATE ON-SCENE INJURY TRIAGE</span>
                   </button>
 
-                  {assignedIncident.confirmedHospitalId ? (
+                  {assignedIncident.confirmedHospitalId || assignedIncident.provisionalHospitalId ? (
                     <button
                       onClick={() => driverMarkPatientLoaded(currentAmbulance.id, assignedIncident.id)}
                       className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl shadow-md text-sm flex items-center justify-center gap-2 transition"
@@ -577,7 +581,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
                     </button>
                   ) : (
                     <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-900 text-center">
-                      Patient is on scene. Waiting for a hospital to accept before transport route is activated.
+                      No eligible destination hospital available. Dispatcher intervention required.
                     </div>
                   )}
                 </div>

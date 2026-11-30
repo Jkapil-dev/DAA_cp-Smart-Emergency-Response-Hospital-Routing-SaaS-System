@@ -328,7 +328,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       {activeHospitalRecommendation.justification}
                     </p>
 
-                    {activeIncident.stage !== 'destination_confirmed' &&
+                    {!activeIncident.confirmedHospitalId &&
+                      activeIncident.stage !== 'destination_confirmed' &&
                       activeIncident.stage !== 'en_route_hospital' &&
                       activeIncident.stage !== 'completed' && (
                         <button

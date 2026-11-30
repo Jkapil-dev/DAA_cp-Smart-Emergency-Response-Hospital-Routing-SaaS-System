@@ -861,7 +861,8 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           if (i.id === incidentId) {
             return {
               ...i,
-              stage: 'destination_confirmed',
+              // DO NOT modify i.stage: hospital acceptance is an independent coordination event
+              // that must not alter the ambulance dispatch lifecycle stage.
               confirmedHospitalId: hospitalId,
               capacityOverrideConfirmed: overrideConfirmed ?? i.capacityOverrideConfirmed,
               notesHistory: [
@@ -880,7 +881,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         })
       );
 
-      // Pre-calculate route to hospital for assigned ambulance
+      // Pre-calculate route to hospital for assigned ambulance if already assigned
       if (inc && hosp && inc.assignedAmbulanceId) {
         const assignedAmbulance = ambulances.find(
           (ambulance) => ambulance.id === inc.assignedAmbulanceId
@@ -889,17 +890,21 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           assignedAmbulance?.currentNodeId || inc.locationNodeId;
         const route = router(network, routeSourceNodeId, hosp.nodeId, routingObjective);
         setHighlightedRoute(route);
-        setAmbulances((prev) =>
-          prev.map((ambulance) =>
-            ambulance.id === inc.assignedAmbulanceId
-              ? {
-                  ...ambulance,
-                  currentRoutePath: route.path,
-                  routeProgressIndex: 0,
-                }
-              : ambulance
-          )
-        );
+
+        // If the ambulance is already transporting, update its navigation route to the confirmed hospital
+        if (assignedAmbulance?.status === 'transporting') {
+          setAmbulances((prev) =>
+            prev.map((ambulance) =>
+              ambulance.id === inc.assignedAmbulanceId
+                ? {
+                    ...ambulance,
+                    currentRoutePath: route.path,
+                    routeProgressIndex: 0,
+                  }
+                : ambulance
+            )
+          );
+        }
       }
 
       logAudit(
@@ -926,47 +931,67 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const inc = incidents.find((i) => i.id === incidentId);
       if (!inc) return;
 
-      // Safeguard 1: Never reroute an incident after its destination has been confirmed.
-      // A confirmed destination cannot be changed through subsequent rejection actions.
-      if (inc.confirmedHospitalId) {
-        if (response === 'divert') {
-          logAudit(
-            'hospital_coordination',
-            'Rejection Ignored: Destination Locked',
-            `Facility ${hospitalId}`,
-            { incidentId, hospitalId, confirmedHospitalId: inc.confirmedHospitalId },
-            'Ignored',
-            `Cannot divert incident ${incidentId}: destination is already confirmed and locked to ${inc.confirmedHospitalId}.`,
-            incidentId
-          );
-          return;
-        }
+      const targetFacility = facilities.find((f) => f.id === hospitalId);
+      const incomingReq = targetFacility?.incomingRequests?.find((r) => r.incidentId === incidentId);
 
-        // If the confirmed hospital re-affirms acceptance, update request notes only
-        if (inc.confirmedHospitalId === hospitalId) {
-          setFacilities((prev) =>
-            prev.map((f) => {
-              if (f.id === hospitalId) {
-                const reqs = (f.incomingRequests || []).map((r) => {
-                  if (r.incidentId === incidentId) {
-                    return { ...r, status: response, notes: notes || r.notes };
-                  }
-                  return r;
-                });
-                return { ...f, incomingRequests: reqs };
-              }
-              return f;
-            })
-          );
-        }
+      // Validation 1: Incoming request must exist
+      if (!incomingReq) {
+        logAudit(
+          'hospital_coordination',
+          'Stale Hospital Response Ignored',
+          `Facility ${hospitalId}`,
+          { hospitalId, incidentId },
+          'Ignored',
+          `Ignored response from facility ${hospitalId}: no incoming request found for incident ${incidentId}.`,
+          incidentId
+        );
         return;
       }
 
-      // Safeguard 2: Ignore stale responses from hospitals that are no longer the current destination
-      // or that previously rejected this incident.
-      const isCurrentProvisional = inc.provisionalHospitalId === hospitalId;
-      const isAlreadyRejected = inc.rejectedHospitalIds?.includes(hospitalId);
-      if (!isCurrentProvisional || isAlreadyRejected) {
+      // Validation 2: A confirmed destination cannot be overwritten or diverted
+      if (inc.confirmedHospitalId) {
+        logAudit(
+          'hospital_coordination',
+          'Response Ignored: Destination Locked',
+          `Facility ${hospitalId}`,
+          { incidentId, hospitalId, confirmedHospitalId: inc.confirmedHospitalId },
+          'Ignored',
+          `Cannot process response from facility ${hospitalId}: destination is already confirmed and locked to ${inc.confirmedHospitalId}.`,
+          incidentId
+        );
+        return;
+      }
+
+      // Validation 3: Incoming request must still be pending (or capacity_override)
+      if (incomingReq.status !== 'pending' && incomingReq.status !== 'capacity_override') {
+        logAudit(
+          'hospital_coordination',
+          'Stale Hospital Response Ignored',
+          `Facility ${hospitalId}`,
+          { hospitalId, incidentId, currentStatus: incomingReq.status },
+          'Ignored',
+          `Ignored response from facility ${hospitalId}: incoming request already in '${incomingReq.status}' status.`,
+          incidentId
+        );
+        return;
+      }
+
+      // Validation 4: The hospital has not previously rejected the incident
+      if (inc.rejectedHospitalIds?.includes(hospitalId)) {
+        logAudit(
+          'hospital_coordination',
+          'Stale Hospital Response Ignored',
+          `Facility ${hospitalId}`,
+          { hospitalId, incidentId, rejectedHospitalIds: inc.rejectedHospitalIds },
+          'Ignored',
+          `Ignored response from facility ${hospitalId} as it has already explicitly rejected/diverted incident ${incidentId}.`,
+          incidentId
+        );
+        return;
+      }
+
+      // Validation 5: The hospital must be the currently assigned provisional destination
+      if (inc.provisionalHospitalId !== hospitalId) {
         logAudit(
           'hospital_coordination',
           'Stale Hospital Response Ignored',
@@ -975,10 +1000,9 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             hospitalId,
             incidentId,
             activeProvisionalHospitalId: inc.provisionalHospitalId,
-            rejectedHospitalIds: inc.rejectedHospitalIds,
           },
           'Ignored',
-          `Ignored ${response} response from facility ${hospitalId} as it is no longer the active provisional destination for incident ${incidentId}.`,
+          `Ignored response from facility ${hospitalId} as it is not the active provisional destination for incident ${incidentId}.`,
           incidentId
         );
         return;
@@ -1055,6 +1079,8 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           }
         );
 
+        const router = routingAlgorithm === 'astar' ? aStar : dijkstra;
+
         // Branch 1: Next eligible hospital is found
         if (recommendation.recommendedFacility) {
           const nextHospital = recommendation.recommendedFacility;
@@ -1092,6 +1118,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               if (i.id === incidentId) {
                 return {
                   ...i,
+                  // Do NOT modify incident.stage or ambulance properties on hospital rejection
                   provisionalHospitalId: nextHospital.id,
                   rejectedHospitalIds: updatedRejectedIds,
                   notesHistory: [rerouteNote, ...i.notesHistory],
@@ -1103,6 +1130,22 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
           if (inc.assignedAmbulanceId && recommendation.recommendedRoute) {
             setHighlightedRoute(recommendation.recommendedRoute);
+            const assignedAmb = ambulances.find((a) => a.id === inc.assignedAmbulanceId);
+            if (assignedAmb?.status === 'transporting') {
+              const route = router(
+                network,
+                assignedAmb.currentNodeId,
+                nextHospital.nodeId,
+                routingObjective
+              );
+              setAmbulances((prev) =>
+                prev.map((a) =>
+                  a.id === inc.assignedAmbulanceId
+                    ? { ...a, currentRoutePath: route.path, routeProgressIndex: 0 }
+                    : a
+                )
+              );
+            }
           }
 
           logAudit(
@@ -1135,9 +1178,9 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               if (i.id === incidentId) {
                 return {
                   ...i,
+                  // Do NOT cancel ambulance offers or unassign ambulance! Do NOT overwrite incident.stage!
                   provisionalHospitalId: undefined, // Do not retain rejected hospital as active destination
                   rejectedHospitalIds: updatedRejectedIds,
-                  stage: 'escalated',
                   notesHistory: [interventionNote, ...i.notesHistory],
                 };
               }
@@ -1165,6 +1208,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [
       incidents,
       facilities,
+      ambulances,
       network,
       routingAlgorithm,
       routingObjective,
@@ -1177,25 +1221,29 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const driverMarkPatientLoaded = useCallback(
     (ambulanceId: string, incidentId: string) => {
       const inc = incidents.find((i) => i.id === incidentId);
-      if (!inc?.confirmedHospitalId) {
+      if (!inc) return;
+
+      const targetHospitalId = inc.confirmedHospitalId ?? inc.provisionalHospitalId;
+      const isDiverted = targetHospitalId ? inc.rejectedHospitalIds?.includes(targetHospitalId) : true;
+      const hosp = targetHospitalId ? facilities.find((f) => f.id === targetHospitalId) : null;
+
+      if (!targetHospitalId || !hosp || isDiverted) {
         logAudit(
           'driver_action',
           'Transport Blocked',
           `Ambulance ${ambulanceId}`,
-          { incidentId },
-          'Waiting for Hospital Acceptance',
-          'Patient loading cannot activate transport until a hospital accepts the incident.',
+          { incidentId, targetHospitalId },
+          'No Valid Destination',
+          'Patient transport cannot activate: no valid or non-diverted destination hospital available. Dispatcher mutual aid intervention required.',
           incidentId
         );
         return;
       }
 
-      const targetHospitalId = inc.confirmedHospitalId;
-      const hosp = facilities.find((f) => f.id === targetHospitalId);
       const router = routingAlgorithm === 'astar' ? aStar : dijkstra;
       const ambulance = ambulances.find((item) => item.id === ambulanceId);
 
-      const destNodeId = hosp ? hosp.nodeId : 'N-06';
+      const destNodeId = hosp.nodeId;
       const route = router(
         network,
         ambulance?.currentNodeId || inc.locationNodeId,
@@ -1226,7 +1274,9 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               notesHistory: [
                 {
                   timestamp: new Date().toISOString(),
-                  note: `Patient loaded. Transporting to ${hosp?.name || targetHospitalId} via ${route.totalDistanceKm}km corridor.`,
+                  note: `Patient loaded. Transporting to ${hosp.name} (${
+                    inc.confirmedHospitalId ? 'Confirmed Destination' : 'Provisional Destination'
+                  }) via ${route.totalDistanceKm}km corridor.`,
                   author: `Crew ${ambulanceId}`,
                 },
                 ...i.notesHistory,
@@ -1243,9 +1293,14 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         'driver_action',
         'Patient Transport Initiated',
         `Ambulance ${ambulanceId}`,
-        { incidentId, destination: hosp?.name, etaMinutes: route.totalTravelTimeMinutes },
+        {
+          incidentId,
+          destination: hosp.name,
+          isConfirmed: Boolean(inc.confirmedHospitalId),
+          etaMinutes: route.totalTravelTimeMinutes,
+        },
         'Transporting to Hospital',
-        'Patient secured on board. Emergency transport route activated.',
+        `Patient secured on board. Emergency transport route activated to ${hosp.name}.`,
         incidentId
       );
     },

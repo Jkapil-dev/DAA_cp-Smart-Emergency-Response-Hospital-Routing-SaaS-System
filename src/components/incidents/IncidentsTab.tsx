@@ -219,7 +219,8 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onOpenReportModal })
                       </button>
                     )}
 
-                  {activeIncident.stage !== 'destination_confirmed' &&
+                  {!activeIncident.confirmedHospitalId &&
+                    activeIncident.stage !== 'destination_confirmed' &&
                     activeIncident.stage !== 'en_route_hospital' &&
                     activeIncident.stage !== 'completed' &&
                     activeHospitalRecommendation?.recommendedFacility && (
