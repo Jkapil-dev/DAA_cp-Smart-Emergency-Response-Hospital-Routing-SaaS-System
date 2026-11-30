@@ -321,6 +321,8 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         currentObservations: observations,
         severityEvaluation: evaluation,
         reportedByUserId: reporterUserId,
+        offeredAmbulanceIds: [],
+        rejectedHospitalIds: [],
         notesHistory: [
           {
             timestamp: new Date().toISOString(),
@@ -840,6 +842,20 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const inc = incidents.find((i) => i.id === incidentId);
       const hosp = facilities.find((f) => f.id === hospitalId);
 
+      // Safeguard: Never change an already confirmed and locked destination
+      if (inc?.confirmedHospitalId && inc.confirmedHospitalId !== hospitalId) {
+        logAudit(
+          'hospital_coordination',
+          'Confirmation Ignored: Destination Already Locked',
+          `Facility ${hospitalId}`,
+          { incidentId, requestedHospitalId: hospitalId, lockedHospitalId: inc.confirmedHospitalId },
+          'Ignored',
+          `Destination already confirmed and locked to ${inc.confirmedHospitalId}. Cannot change to ${hospitalId}.`,
+          incidentId
+        );
+        return;
+      }
+
       setIncidents((prev) =>
         prev.map((i) => {
           if (i.id === incidentId) {
@@ -907,36 +923,254 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       response: 'accepted' | 'divert' | 'capacity_override',
       notes?: string
     ) => {
-      setFacilities((prev) =>
-        prev.map((f) => {
+      const inc = incidents.find((i) => i.id === incidentId);
+      if (!inc) return;
+
+      // Safeguard 1: Never reroute an incident after its destination has been confirmed.
+      // A confirmed destination cannot be changed through subsequent rejection actions.
+      if (inc.confirmedHospitalId) {
+        if (response === 'divert') {
+          logAudit(
+            'hospital_coordination',
+            'Rejection Ignored: Destination Locked',
+            `Facility ${hospitalId}`,
+            { incidentId, hospitalId, confirmedHospitalId: inc.confirmedHospitalId },
+            'Ignored',
+            `Cannot divert incident ${incidentId}: destination is already confirmed and locked to ${inc.confirmedHospitalId}.`,
+            incidentId
+          );
+          return;
+        }
+
+        // If the confirmed hospital re-affirms acceptance, update request notes only
+        if (inc.confirmedHospitalId === hospitalId) {
+          setFacilities((prev) =>
+            prev.map((f) => {
+              if (f.id === hospitalId) {
+                const reqs = (f.incomingRequests || []).map((r) => {
+                  if (r.incidentId === incidentId) {
+                    return { ...r, status: response, notes: notes || r.notes };
+                  }
+                  return r;
+                });
+                return { ...f, incomingRequests: reqs };
+              }
+              return f;
+            })
+          );
+        }
+        return;
+      }
+
+      // Safeguard 2: Ignore stale responses from hospitals that are no longer the current destination
+      // or that previously rejected this incident.
+      const isCurrentProvisional = inc.provisionalHospitalId === hospitalId;
+      const isAlreadyRejected = inc.rejectedHospitalIds?.includes(hospitalId);
+      if (!isCurrentProvisional || isAlreadyRejected) {
+        logAudit(
+          'hospital_coordination',
+          'Stale Hospital Response Ignored',
+          `Facility ${hospitalId}`,
+          {
+            hospitalId,
+            incidentId,
+            activeProvisionalHospitalId: inc.provisionalHospitalId,
+            rejectedHospitalIds: inc.rejectedHospitalIds,
+          },
+          'Ignored',
+          `Ignored ${response} response from facility ${hospitalId} as it is no longer the active provisional destination for incident ${incidentId}.`,
+          incidentId
+        );
+        return;
+      }
+
+      // Case B: Hospital accepts
+      if (response === 'accepted' || response === 'capacity_override') {
+        setFacilities((prev) =>
+          prev.map((f) => {
+            if (f.id === hospitalId) {
+              const reqs = (f.incomingRequests || []).map((r) => {
+                if (r.incidentId === incidentId) {
+                  return { ...r, status: response, notes: notes || r.notes };
+                }
+                return r;
+              });
+              return { ...f, incomingRequests: reqs };
+            }
+            return f;
+          })
+        );
+
+        confirmHospitalDestination(incidentId, hospitalId, response === 'capacity_override');
+
+        logAudit(
+          'hospital_coordination',
+          `Hospital Response: ${response.toUpperCase()}`,
+          `Facility ${hospitalId}`,
+          { hospitalId, incidentId, response },
+          response,
+          notes || `Hospital coordinator recorded status ${response}. Destination locked.`,
+          incidentId
+        );
+        return;
+      }
+
+      // Case D: Hospital explicitly rejects / diverts
+      if (response === 'divert') {
+        const divertingFacility = facilities.find((f) => f.id === hospitalId);
+        const updatedRejectedIds = Array.from(
+          new Set([...(inc.rejectedHospitalIds || []), hospitalId])
+        );
+
+        // 1. Update the diverting hospital's request status to 'divert'
+        const updatedFacilities = facilities.map((f) => {
           if (f.id === hospitalId) {
             const reqs = (f.incomingRequests || []).map((r) => {
               if (r.incidentId === incidentId) {
-                return { ...r, status: response, notes: notes || r.notes };
+                return { ...r, status: 'divert' as const, notes: notes || r.notes };
               }
               return r;
             });
             return { ...f, incomingRequests: reqs };
           }
           return f;
-        })
-      );
+        });
 
-      if (response === 'accepted' || response === 'capacity_override') {
-        confirmHospitalDestination(incidentId, hospitalId, response === 'capacity_override');
+        // 2. Incident snapshot with newly rejected hospital included
+        const incidentSnapshot: Incident = {
+          ...inc,
+          rejectedHospitalIds: updatedRejectedIds,
+        };
+
+        // 3. Recalculate recommendation using the latest hospital resource availability,
+        // incident severity and existing routing algorithm, excluding every previously rejected hospital
+        const recommendation = recommendHospital(
+          updatedFacilities,
+          incidentSnapshot,
+          network,
+          {
+            algorithm: routingAlgorithm,
+            objective: routingObjective,
+            excludedFacilityIds: updatedRejectedIds,
+          }
+        );
+
+        // Branch 1: Next eligible hospital is found
+        if (recommendation.recommendedFacility) {
+          const nextHospital = recommendation.recommendedFacility;
+          const etaMinutes = recommendation.recommendedRoute
+            ? Math.round(recommendation.recommendedRoute.totalTravelTimeMinutes)
+            : 10;
+          const newNotice = createHospitalIncomingNotice(
+            nextHospital,
+            incidentSnapshot,
+            etaMinutes
+          );
+
+          // Make the new request visible in the respective hospital dashboard
+          const facilitiesWithNewNotice = updatedFacilities.map((f) => {
+            if (f.id === nextHospital.id) {
+              const existing = f.incomingRequests || [];
+              const filtered = existing.filter((r) => r.incidentId !== incidentId);
+              return {
+                ...f,
+                incomingRequests: [newNotice, ...filtered],
+              };
+            }
+            return f;
+          });
+          setFacilities(facilitiesWithNewNotice);
+
+          const rerouteNote = {
+            timestamp: new Date().toISOString(),
+            note: `Divert/rejection reported by ${divertingFacility?.name || hospitalId}. Rerouted to next eligible facility: ${nextHospital.name} (${etaMinutes} min ETA). ${recommendation.justification}`,
+            author: 'Hospital Coordination',
+          };
+
+          setIncidents((prev) =>
+            prev.map((i) => {
+              if (i.id === incidentId) {
+                return {
+                  ...i,
+                  provisionalHospitalId: nextHospital.id,
+                  rejectedHospitalIds: updatedRejectedIds,
+                  notesHistory: [rerouteNote, ...i.notesHistory],
+                };
+              }
+              return i;
+            })
+          );
+
+          if (inc.assignedAmbulanceId && recommendation.recommendedRoute) {
+            setHighlightedRoute(recommendation.recommendedRoute);
+          }
+
+          logAudit(
+            'hospital_coordination',
+            'Hospital Divert & Rerouting',
+            `Facility ${hospitalId} -> ${nextHospital.id}`,
+            {
+              incidentId,
+              rejectedHospitalId: hospitalId,
+              newProvisionalHospitalId: nextHospital.id,
+              allRejectedHospitalIds: updatedRejectedIds,
+              etaMinutes,
+            },
+            'Rerouted',
+            `Incident rerouted to ${nextHospital.name} after ${divertingFacility?.name || hospitalId} reported divert.`,
+            incidentId
+          );
+        } else {
+          // Branch 2: No eligible hospital remains -> dispatcher intervention required
+          setFacilities(updatedFacilities);
+
+          const interventionNote = {
+            timestamp: new Date().toISOString(),
+            note: `Divert/rejection reported by ${divertingFacility?.name || hospitalId}. NO ELIGIBLE HOSPITAL REMAINING: ${recommendation.interventionReason || recommendation.justification}. Immediate dispatcher mutual-aid intervention required.`,
+            author: 'Dispatcher Intervention Required',
+          };
+
+          setIncidents((prev) =>
+            prev.map((i) => {
+              if (i.id === incidentId) {
+                return {
+                  ...i,
+                  provisionalHospitalId: undefined, // Do not retain rejected hospital as active destination
+                  rejectedHospitalIds: updatedRejectedIds,
+                  stage: 'escalated',
+                  notesHistory: [interventionNote, ...i.notesHistory],
+                };
+              }
+              return i;
+            })
+          );
+
+          logAudit(
+            'hospital_coordination',
+            'Hospital Rejection: Intervention Required',
+            `Facility ${hospitalId}`,
+            {
+              incidentId,
+              rejectedHospitalId: hospitalId,
+              allRejectedHospitalIds: updatedRejectedIds,
+              interventionReason: recommendation.interventionReason,
+            },
+            'Intervention Required',
+            `All eligible hospitals have rejected/diverted or are ineligible. Immediate regional dispatcher mutual-aid intervention required.`,
+            incidentId
+          );
+        }
       }
-
-      logAudit(
-        'hospital_coordination',
-        `Hospital Response: ${response.toUpperCase()}`,
-        `Facility ${hospitalId}`,
-        { hospitalId, incidentId, response },
-        response,
-        notes || `Hospital coordinator recorded status ${response}.`,
-        incidentId
-      );
     },
-    [confirmHospitalDestination, logAudit]
+    [
+      incidents,
+      facilities,
+      network,
+      routingAlgorithm,
+      routingObjective,
+      confirmHospitalDestination,
+      logAudit,
+    ]
   );
 
   // Action: Driver Marks Patient Loaded & Begins Transport

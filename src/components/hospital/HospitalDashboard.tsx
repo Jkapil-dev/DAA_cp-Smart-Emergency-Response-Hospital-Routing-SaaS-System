@@ -231,42 +231,54 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({ lockedFaci
                       </div>
                     )}
 
-                    {/* Response Controls */}
-                    <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-200/60">
-                      <button
-                        onClick={() =>
-                          hospitalRespond(
-                            currentHospital.id,
-                            req.incidentId,
-                            currentHospital.availableBeds <= 0 && isTrauma ? 'capacity_override' : 'accepted',
-                            'Accepted by hospital triage physician.'
-                          )
-                        }
-                        className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {currentHospital.availableBeds <= 0 && isTrauma
-                            ? 'Authorize Emergency Capacity Override'
-                            : 'Accept Incoming Request'}
-                        </span>
-                      </button>
+                    {/* Response Controls & Status */}
+                    {isAccepted ? (
+                      <div className="pt-1 border-t border-slate-200/60 flex items-center gap-1.5 text-[11px] text-emerald-700 font-bold">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        <span>Admission confirmed. Facility locked as patient destination.</span>
+                      </div>
+                    ) : isDiverted ? (
+                      <div className="pt-1 border-t border-slate-200/60 flex items-center gap-1.5 text-[11px] text-rose-700 font-bold">
+                        <XCircle className="w-4 h-4 text-rose-600" />
+                        <span>Divert reported. Request re-routed to next eligible facility.</span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-200/60">
+                        <button
+                          onClick={() =>
+                            hospitalRespond(
+                              currentHospital.id,
+                              req.incidentId,
+                              currentHospital.availableBeds <= 0 && isTrauma ? 'capacity_override' : 'accepted',
+                              'Accepted by hospital triage physician.'
+                            )
+                          }
+                          className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {currentHospital.availableBeds <= 0 && isTrauma
+                              ? 'Authorize Emergency Capacity Override'
+                              : 'Accept Incoming Request'}
+                          </span>
+                        </button>
 
-                      <button
-                        onClick={() =>
-                          hospitalRespond(
-                            currentHospital.id,
-                            req.incidentId,
-                            'divert',
-                            'Facility at operational limit. Re-routing requested.'
-                          )
-                        }
-                        className="py-1.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
-                      >
-                        <XCircle className="w-3.5 h-3.5 text-slate-500" />
-                        <span>Report Divert / Limit</span>
-                      </button>
-                    </div>
+                        <button
+                          onClick={() =>
+                            hospitalRespond(
+                              currentHospital.id,
+                              req.incidentId,
+                              'divert',
+                              'Facility at operational limit. Re-routing requested.'
+                            )
+                          }
+                          className="py-1.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
+                        >
+                          <XCircle className="w-3.5 h-3.5 text-slate-500" />
+                          <span>Report Divert / Limit</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

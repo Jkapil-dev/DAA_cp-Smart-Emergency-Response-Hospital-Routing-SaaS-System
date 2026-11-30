@@ -1157,6 +1157,83 @@ export const SCENARIO_DEFINITIONS: ScenarioDefinition[] = [
       };
     },
   },
+
+  // 19. Sequential Hospital Rejection, Rerouting & Dispatcher Intervention Escalation
+  {
+    id: 'SCENARIO-19',
+    name: 'Sequential Hospital Rejection, Rerouting & Intervention Escalation',
+    description: 'Verifies sequential hospital rejection behavior: initial recommendation -> explicit divert -> next eligible hospital recalculation -> subsequent divert -> clear dispatcher intervention escalation when no eligible hospital remains.',
+    category: 'workflow',
+    expectedOutcome: 'Provisional hospital updates sequentially upon rejection and escalates to dispatcher intervention when exhausted.',
+    run: () => {
+      const t0 = performance.now();
+      const network = getInitialCityNetwork();
+      const facilities = getInitialFacilities();
+
+      const obs: IncidentObservations = {
+        injuredCount: 1,
+        consciousness: 'unconscious',
+        breathing: 'difficult',
+        bleeding: 'severe_uncontrolled',
+        suspectedMajorInjury: true,
+        trappedInVehicle: false,
+        additionalNotes: 'Critical patient requiring trauma resuscitation',
+        photoUrls: [],
+      };
+      const severity = evaluateSeverity(obs);
+      const incident: Incident = {
+        id: 'TEST-INC-19-REJECT',
+        title: 'Trauma Rejection Rerouting Test',
+        locationNodeId: 'N-07',
+        reportedAt: new Date().toISOString(),
+        stage: 'reported',
+        initialObservations: obs,
+        currentObservations: obs,
+        severityEvaluation: severity,
+        rejectedHospitalIds: [],
+        notesHistory: [],
+      };
+
+      // Step 1: Initial recommendation
+      const initialRec = recommendHospital(facilities, incident, network);
+      const firstHospital = initialRec.recommendedFacility;
+      incident.provisionalHospitalId = firstHospital?.id;
+
+      // Step 2: First hospital rejects / diverts
+      incident.rejectedHospitalIds = [firstHospital!.id];
+      const secondRec = recommendHospital(facilities, incident, network);
+      const secondHospital = secondRec.recommendedFacility;
+      incident.provisionalHospitalId = secondHospital?.id;
+
+      // Step 3: Second hospital rejects / diverts
+      incident.rejectedHospitalIds = [firstHospital!.id, secondHospital!.id];
+      const finalRec = recommendHospital(facilities, incident, network);
+
+      const passed =
+        firstHospital?.id === 'HOSP-TRAUMA-1' &&
+        secondHospital?.id === 'HOSP-TRAUMA-2' &&
+        finalRec.recommendedFacility === null &&
+        finalRec.requiresIntervention === true;
+
+      return {
+        id: 'SCENARIO-19',
+        name: 'Sequential Hospital Rejection, Rerouting & Intervention Escalation',
+        description: 'Verify sequential rejection recalculation and intervention escalation',
+        category: 'workflow',
+        status: passed ? 'passed' : 'failed',
+        executionTimeMs: Number((performance.now() - t0).toFixed(2)),
+        expectedOutcome: 'HOSP-TRAUMA-1 -> Divert -> HOSP-TRAUMA-2 -> Divert -> Intervention Escalation',
+        actualOutcome: `Initial: ${firstHospital?.id} | After 1st Divert: ${secondHospital?.id} | After 2nd Divert: ${finalRec.requiresIntervention ? 'Intervention Escalation' : 'Failed'}`,
+        details: finalRec.interventionReason || finalRec.justification,
+        logs: [
+          `Step 1: Recommended ${firstHospital?.name}`,
+          `Step 2: ${firstHospital?.name} diverted. Rerouted to next eligible: ${secondHospital?.name}`,
+          `Step 3: ${secondHospital?.name} diverted. No eligible trauma centers remain.`,
+          `Result: Dispatcher mutual-aid intervention triggered successfully.`,
+        ],
+      };
+    },
+  },
 ];
 
 export function runAllScenarios(): ScenarioResult[] {

@@ -57,6 +57,7 @@ export interface Incident {
   assignedAmbulanceId?: string;
   provisionalHospitalId?: string;
   confirmedHospitalId?: string;
+  rejectedHospitalIds?: string[];
   capacityOverrideConfirmed?: boolean;
   policeAlertId?: string;
   notesHistory: Array<{ timestamp: string; note: string; author: string }>;

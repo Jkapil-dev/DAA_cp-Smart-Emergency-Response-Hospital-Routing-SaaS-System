@@ -14,6 +14,7 @@ export interface HospitalEngineOptions {
   algorithm?: 'dijkstra' | 'astar';
   objective?: RoutingObjective;
   isProvisional?: boolean;
+  excludedFacilityIds?: string[];
 }
 
 /**
@@ -34,6 +35,10 @@ export function recommendHospital(
   const router = algorithm === 'astar' ? aStar : dijkstra;
 
   const severity = incident.severityEvaluation.severity;
+  const excludedIds = new Set<string>([
+    ...(incident.rejectedHospitalIds || []),
+    ...(options.excludedFacilityIds || []),
+  ]);
   const provisionalResourceRequest = calculateProvisionalResourceRequest(
     severity,
     incident.currentObservations.injuredCount,
@@ -102,6 +107,14 @@ export function recommendHospital(
       matchReasons.push(`${facility.availableBeds} beds available in current operational census`);
     }
 
+    // --- HARD CONSTRAINT 3: PREVIOUSLY REJECTED / EXCLUDED FACILITY ---
+    if (excludedIds.has(facility.id)) {
+      isEligible = false;
+      hasCapacityOverride = false;
+      requiresDispatcherOverrideConfirmation = false;
+      exclusionReason = 'Facility explicitly rejected / diverted admission for this incident.';
+    }
+
     // --- ROUTE CALCULATION FROM INCIDENT LOCATION TO FACILITY ---
     const route = router(network, incident.locationNodeId, facility.nodeId, objective);
 
@@ -156,15 +169,20 @@ export function recommendHospital(
     });
 
   if (eligibleCandidates.length === 0) {
+    const hasRejected = excludedIds.size > 0;
     return {
       recommendedFacility: null,
       recommendedRoute: null,
       hasCapacityOverride: false,
       isProvisional,
-      justification: `NO SUITABLE FACILITY AVAILABLE: All simulated facilities were either excluded by medical suitability constraints (e.g. clinics ineligible for ${severity} triage), have zero capacity without override eligibility, or are blocked by road closures. IMMEDIATE DISPATCHER MUTUAL-AID INTERVENTION REQUIRED.`,
+      justification: hasRejected
+        ? `NO SUITABLE FACILITY AVAILABLE: All eligible facilities have either rejected/diverted admission or failed medical suitability constraints. IMMEDIATE DISPATCHER MUTUAL-AID INTERVENTION REQUIRED.`
+        : `NO SUITABLE FACILITY AVAILABLE: All simulated facilities were either excluded by medical suitability constraints (e.g. clinics ineligible for ${severity} triage), have zero capacity without override eligibility, or are blocked by road closures. IMMEDIATE DISPATCHER MUTUAL-AID INTERVENTION REQUIRED.`,
       candidates,
       requiresIntervention: true,
-      interventionReason: `All facilities are either medically inadequate for ${severity} triage or unreachable via current road network. Contact regional emergency dispatch for inter-county trauma transport.`,
+      interventionReason: hasRejected
+        ? `All eligible facilities have rejected/diverted admission or are inadequate for ${severity} triage. Contact regional emergency dispatch for inter-county mutual-aid transport.`
+        : `All facilities are either medically inadequate for ${severity} triage or unreachable via current road network. Contact regional emergency dispatch for inter-county trauma transport.`,
       provisionalResourceRequest,
     };
   }
