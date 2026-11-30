@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSimulation } from '../../context/SimulationContext';
 import { SeverityBadge } from '../common/SeverityBadge';
 import { IncidentObservations, ConsciousnessStatus, BreathingStatus, BleedingStatus } from '../../types/incident';
@@ -22,8 +22,20 @@ import {
   FileText,
   RotateCcw,
 } from 'lucide-react';
+import {
+  DemoDispatchClaims,
+  DEMO_DISPATCH_CLAIMS_CHANGED_EVENT,
+  isDemoDispatchClaimsEvent,
+  readDemoDispatchClaims,
+  tryClaimDemoIncident,
+} from '../../services/demoDispatchClaims';
+import { CityMapVisualizer } from '../map/CityMapVisualizer';
 
-export const DriverDashboard: React.FC = () => {
+interface DriverDashboardProps {
+  lockedAmbulanceId?: string;
+}
+
+export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanceId }) => {
   const {
     ambulances,
     incidents,
@@ -34,27 +46,74 @@ export const DriverDashboard: React.FC = () => {
     routingAlgorithm,
     routingObjective,
     driverAcknowledgeDispatch,
+    declineDispatchOffer,
     driverStepMovement,
     driverMarkArrivalAtScene,
     driverSubmitOnSceneReport,
     driverMarkPatientLoaded,
     driverMarkArrivalAtHospital,
     confirmHospitalDestination,
+    setActiveIncidentId,
   } = useSimulation();
 
+  const activeAmbulanceId = lockedAmbulanceId || selectedAmbulanceId;
   const currentAmbulance =
-    ambulances.find((a) => a.id === selectedAmbulanceId) || ambulances[0];
+    ambulances.find((a) => a.id === activeAmbulanceId) || ambulances[0];
+  const ambulanceHasActiveAssignment =
+    currentAmbulance &&
+    ['reserved', 'dispatched', 'en_route_scene', 'on_scene', 'transporting'].includes(
+      currentAmbulance.status
+    );
 
   const assignedIncident = incidents.find(
     (inc) =>
       inc.id === currentAmbulance?.currentIncidentId ||
       inc.id === currentAmbulance?.reservedForIncidentId ||
-      inc.assignedAmbulanceId === currentAmbulance?.id
+      (ambulanceHasActiveAssignment && inc.assignedAmbulanceId === currentAmbulance?.id)
   );
 
   // Decline modal / reason selector state
   const [showDeclineModal, setShowDeclineModal] = useState(false);
   const [declineReason, setDeclineReason] = useState('Critical vehicle mechanical warning');
+  const [decliningOfferId, setDecliningOfferId] = useState<string | null>(null);
+  const [dispatchActionError, setDispatchActionError] = useState<string | null>(null);
+  const [claims, setClaims] = useState<DemoDispatchClaims>(() => {
+    try {
+      return readDemoDispatchClaims();
+    } catch (error) {
+      console.error('Unable to read dispatch claims.', error);
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    const refreshClaims = () => {
+      try {
+        setClaims(readDemoDispatchClaims());
+      } catch (error) {
+        console.error('Unable to refresh dispatch claims.', error);
+        setDispatchActionError('Dispatch claims could not be refreshed. Reload this tab and try again.');
+      }
+    };
+    const handleClaimsStorage = (event: StorageEvent) => {
+      if (!isDemoDispatchClaimsEvent(event)) return;
+      refreshClaims();
+    };
+
+    window.addEventListener('storage', handleClaimsStorage);
+    window.addEventListener(DEMO_DISPATCH_CLAIMS_CHANGED_EVENT, refreshClaims);
+    return () => {
+      window.removeEventListener('storage', handleClaimsStorage);
+      window.removeEventListener(DEMO_DISPATCH_CLAIMS_CHANGED_EVENT, refreshClaims);
+    };
+  }, []);
+
+  const pendingOffers = incidents.filter(
+    (incident) =>
+      incident.stage === 'ambulance_searching' &&
+      incident.offeredAmbulanceIds?.includes(currentAmbulance?.id || '') &&
+      !claims[incident.id]
+  );
 
   // Field On-Scene Assessment state
   const [showFieldReportModal, setShowFieldReportModal] = useState(false);
@@ -79,7 +138,8 @@ export const DriverDashboard: React.FC = () => {
     if (
       currentAmbulance.status === 'en_route_scene' ||
       currentAmbulance.status === 'dispatched' ||
-      currentAmbulance.status === 'reserved'
+      currentAmbulance.status === 'reserved' ||
+      currentAmbulance.status === 'on_scene'
     ) {
       return router(
         network,
@@ -92,10 +152,11 @@ export const DriverDashboard: React.FC = () => {
     if (currentAmbulance.status === 'transporting') {
       const destFacilityId =
         assignedIncident.confirmedHospitalId ||
-        assignedIncident.provisionalHospitalId ||
-        'HOSP-TRAUMA-1';
+        assignedIncident.provisionalHospitalId;
+      if (!assignedIncident.confirmedHospitalId || !destFacilityId) return null;
       const facility = facilities.find((f) => f.id === destFacilityId);
-      const destNode = facility ? facility.nodeId : 'N-06';
+      if (!facility) return null;
+      const destNode = facility.nodeId;
       return router(network, currentAmbulance.currentNodeId, destNode, routingObjective);
     }
 
@@ -114,9 +175,33 @@ export const DriverDashboard: React.FC = () => {
   };
 
   const handleConfirmDecline = () => {
+    if (decliningOfferId && currentAmbulance) {
+      declineDispatchOffer(decliningOfferId, currentAmbulance.id, declineReason);
+      setDecliningOfferId(null);
+      setShowDeclineModal(false);
+      return;
+    }
     if (!assignedIncident || !currentAmbulance) return;
     driverAcknowledgeDispatch(currentAmbulance.id, assignedIncident.id, false, declineReason);
     setShowDeclineModal(false);
+  };
+
+  const handleAcceptOffer = async (incidentId: string) => {
+    if (!currentAmbulance) return;
+    setDispatchActionError(null);
+    try {
+      const claimed = await tryClaimDemoIncident(incidentId, currentAmbulance.id);
+      setClaims(readDemoDispatchClaims());
+      if (!claimed) {
+        setDispatchActionError('Another driver accepted this incident first. The offer has been removed.');
+        return;
+      }
+      setActiveIncidentId(incidentId);
+      driverAcknowledgeDispatch(currentAmbulance.id, incidentId, true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to claim this dispatch.';
+      setDispatchActionError(message);
+    }
   };
 
   const handleSaveFieldReport = (e: React.FormEvent) => {
@@ -169,8 +254,9 @@ export const DriverDashboard: React.FC = () => {
               Switch Vehicle Cockpit
             </label>
             <select
-              value={selectedAmbulanceId}
+              value={activeAmbulanceId}
               onChange={(e) => setSelectedAmbulanceId(e.target.value)}
+              disabled={Boolean(lockedAmbulanceId)}
               className="text-xs font-bold bg-slate-800 border border-slate-700 text-slate-100 rounded-lg p-2 focus:ring-2 focus:ring-emerald-400"
             >
               {ambulances.map((amb) => (
@@ -189,6 +275,59 @@ export const DriverDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {dispatchActionError && (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+          {dispatchActionError}
+        </div>
+      )}
+
+      {pendingOffers.length > 0 && (
+        <section className="bg-white rounded-2xl border border-emerald-200 p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">Nearby dispatch offers</h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Offers are shared with a small nearby driver group. First acceptance wins.
+              </p>
+            </div>
+            <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+              {pendingOffers.length} pending
+            </span>
+          </div>
+          {pendingOffers.map((incident) => (
+            <article key={incident.id} className="rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-extrabold text-slate-900">{incident.title}</div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  {incident.id} · {incident.locationAddress || `Node ${incident.locationNodeId}`} ·{' '}
+                  {incident.severityEvaluation.severity.toUpperCase()}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAcceptOffer(incident.id)}
+                  disabled={currentAmbulance?.status !== 'available'}
+                  className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDecliningOfferId(incident.id);
+                    setShowDeclineModal(true);
+                  }}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+                >
+                  Decline
+                </button>
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
 
       {/* Main Cockpit Flow */}
       {assignedIncident ? (
@@ -241,6 +380,32 @@ export const DriverDashboard: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Live road map: scene route, then hospital route */}
+            {activeRoute && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {currentAmbulance.status === 'transporting'
+                      ? 'Route 2: Scene to Accepted Hospital'
+                      : 'Route 1: Ambulance to Accident Scene'}
+                  </span>
+                  {currentAmbulance.status === 'transporting' && assignedIncident.confirmedHospitalId && (
+                    <span className="text-[10px] font-bold text-blue-700">
+                      {facilities.find(
+                        (facility) => facility.id === assignedIncident.confirmedHospitalId
+                      )?.name || assignedIncident.confirmedHospitalId}
+                    </span>
+                  )}
+                </div>
+                <CityMapVisualizer
+                  customRoute={activeRoute}
+                  interactiveRoadToggling={false}
+                  height="h-[360px]"
+                  initialShowGrid={false}
+                />
+              </div>
+            )}
 
             {/* Simulated Movement Control */}
             {(currentAmbulance.status === 'en_route_scene' ||
@@ -402,13 +567,19 @@ export const DriverDashboard: React.FC = () => {
                     <span>UPDATE ON-SCENE INJURY TRIAGE</span>
                   </button>
 
-                  <button
-                    onClick={() => driverMarkPatientLoaded(currentAmbulance.id, assignedIncident.id)}
-                    className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl shadow-md text-sm flex items-center justify-center gap-2 transition"
-                  >
-                    <Navigation className="w-5 h-5 fill-current" />
-                    <span>PATIENT LOADED — BEGIN TRANSPORT</span>
-                  </button>
+                  {assignedIncident.confirmedHospitalId ? (
+                    <button
+                      onClick={() => driverMarkPatientLoaded(currentAmbulance.id, assignedIncident.id)}
+                      className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl shadow-md text-sm flex items-center justify-center gap-2 transition"
+                    >
+                      <Navigation className="w-5 h-5 fill-current" />
+                      <span>PATIENT LOADED — BEGIN TRANSPORT</span>
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-900 text-center">
+                      Patient is on scene. Waiting for a hospital to accept before transport route is activated.
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -457,8 +628,8 @@ export const DriverDashboard: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Declining will immediately release your unit's reservation and trigger an automated
-              expanding grid search for the next available unit. Please select an operational reason:
+              Declining removes this offer for your unit. If other nearby drivers do not accept,
+              the system will expand the offer to the next eligible group. Please select a reason:
             </p>
 
             <div>

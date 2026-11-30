@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useMemo, useCallback, useEffect } from 'react';
 import { CityNetwork, RoutingObjective, RouteResult } from '../types/graph';
 import { Incident, IncidentObservations, DispatchStage } from '../types/incident';
 import { MedicalFacility, HospitalRecommendationResult } from '../types/hospital';
@@ -17,6 +17,13 @@ import { searchAmbulanceExpandingGrid, DEFAULT_GRID_CONFIG } from '../engine/gri
 import { createPoliceAlertForIncident, generateTrafficControlIntervention } from '../engine/policeEngine';
 import { aStar } from '../algorithms/astar';
 import { dijkstra } from '../algorithms/dijkstra';
+import {
+  isSharedSimulationStorageEvent,
+  readSharedSimulationState,
+  writeSharedSimulationState,
+} from '../services/demoSimulationSync';
+import { clearDemoDispatchClaims } from '../services/demoDispatchClaims';
+import { getNearestOfferGroup } from '../services/dispatchOffers';
 
 export type UserRole = 'reporter' | 'driver' | 'hospital' | 'dispatcher' | 'algorithm_lab' | 'scenarios';
 
@@ -41,6 +48,7 @@ interface SimulationContextValue {
   latestGridResult: GridSearchResult | null;
   policeAlerts: PoliceAlert[];
   auditEvents: AuditEvent[];
+  demoSyncError: string | null;
 
   // Setters & Role Switching
   setActiveRole: (role: UserRole) => void;
@@ -56,7 +64,8 @@ interface SimulationContextValue {
   createIncident: (
     title: string,
     locationNodeId: string,
-    observations: IncidentObservations
+    observations: IncidentObservations,
+    reporterUserId?: string
   ) => Incident;
   updateIncidentObservations: (
     incidentId: string,
@@ -70,6 +79,7 @@ interface SimulationContextValue {
     accept: boolean,
     declineReason?: string
   ) => void;
+  declineDispatchOffer: (incidentId: string, ambulanceId: string, reason: string) => void;
   driverStepMovement: (ambulanceId: string) => void;
   driverMarkArrivalAtScene: (ambulanceId: string, incidentId: string) => void;
   driverSubmitOnSceneReport: (
@@ -116,10 +126,21 @@ interface SimulationContextValue {
 const SimulationContext = createContext<SimulationContextValue | null>(null);
 
 export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [network, setNetwork] = useState<CityNetwork>(getInitialCityNetwork);
-  const [facilities, setFacilities] = useState<MedicalFacility[]>(getInitialFacilities);
-  const [ambulances, setAmbulances] = useState<Ambulance[]>(getInitialAmbulances);
-  const [incidents, setIncidents] = useState<Incident[]>(getInitialIncidents);
+  const [initialShared] = useState(readSharedSimulationState);
+  const [demoSyncError, setDemoSyncError] = useState<string | null>(initialShared.error);
+  const [syncEnabled, setSyncEnabled] = useState(!initialShared.error);
+  const [network, setNetwork] = useState<CityNetwork>(
+    () => initialShared.state?.network || getInitialCityNetwork()
+  );
+  const [facilities, setFacilities] = useState<MedicalFacility[]>(
+    () => initialShared.state?.facilities || getInitialFacilities()
+  );
+  const [ambulances, setAmbulances] = useState<Ambulance[]>(
+    () => initialShared.state?.ambulances || getInitialAmbulances()
+  );
+  const [incidents, setIncidents] = useState<Incident[]>(
+    () => initialShared.state?.incidents || getInitialIncidents()
+  );
   const [activeIncidentId, setActiveIncidentId] = useState<string | null>('INC-2026-081');
   const [routingAlgorithm, setRoutingAlgorithm] = useState<'dijkstra' | 'astar'>('dijkstra');
   const [routingObjective, setRoutingObjective] = useState<RoutingObjective>('travelTime');
@@ -135,13 +156,14 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Initial police alerts from initial incidents
   const [policeAlerts, setPoliceAlerts] = useState<PoliceAlert[]>(() => {
+    if (initialShared.state) return initialShared.state.policeAlerts;
     const initNet = getInitialCityNetwork();
     const initIncs = getInitialIncidents();
     return initIncs.map((inc) => createPoliceAlertForIncident(inc, initNet, inc.assignedAmbulanceId));
   });
 
   // Audit event log
-  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => [
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => initialShared.state?.auditEvents || [
     {
       id: 'AUD-001',
       timestamp: new Date().toISOString(),
@@ -153,6 +175,47 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       reason: 'Deterministic benchmark state loaded.',
     },
   ]);
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (!isSharedSimulationStorageEvent(event) || !event.newValue) return;
+      const { state, error } = readSharedSimulationState();
+      if (error) {
+        setDemoSyncError(error);
+        return;
+      }
+      if (!state) return;
+
+      setNetwork(state.network);
+      setFacilities(state.facilities);
+      setAmbulances(state.ambulances);
+      setIncidents(state.incidents);
+      setPoliceAlerts(state.policeAlerts);
+      setAuditEvents(state.auditEvents);
+      setDemoSyncError(null);
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
+  useEffect(() => {
+    if (!syncEnabled) return;
+    try {
+      writeSharedSimulationState({
+        network,
+        facilities,
+        ambulances,
+        incidents,
+        policeAlerts,
+        auditEvents,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown storage error.';
+      console.error('Unable to synchronize shared simulation data.', error);
+      setDemoSyncError(`Shared demo data could not be saved: ${message}`);
+    }
+  }, [network, facilities, ambulances, incidents, policeAlerts, auditEvents, syncEnabled]);
 
   const logAudit = useCallback(
     (
@@ -236,9 +299,14 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Action: Create Incident (Complete automated pipeline)
   const createIncident = useCallback(
-    (title: string, locationNodeId: string, observations: IncidentObservations): Incident => {
+    (
+      title: string,
+      locationNodeId: string,
+      observations: IncidentObservations,
+      reporterUserId?: string
+    ): Incident => {
       const evaluation = evaluateSeverity(observations);
-      const newId = `INC-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
+      const newId = `INC-${new Date().getFullYear()}-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
       const node = network.nodes.find((n) => n.id === locationNodeId);
 
       const newIncident: Incident = {
@@ -252,6 +320,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         initialObservations: observations,
         currentObservations: observations,
         severityEvaluation: evaluation,
+        reportedByUserId: reporterUserId,
         notesHistory: [
           {
             timestamp: new Date().toISOString(),
@@ -330,31 +399,15 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       let finalIncident = { ...newIncident };
 
       if (gridResult.selectedAmbulanceId) {
-        const selectedId = gridResult.selectedAmbulanceId;
-        finalIncident.stage = 'ambulance_assigned';
-        finalIncident.assignedAmbulanceId = selectedId;
+        const offeredIds = getNearestOfferGroup(gridResult);
+
+        finalIncident.stage = 'ambulance_searching';
+        finalIncident.offeredAmbulanceIds = offeredIds;
         finalIncident.notesHistory.push({
           timestamp: new Date().toISOString(),
-          note: `Expanding grid search assigned candidate ${selectedId} from Ring ${gridResult.selectedRingIndex}. Pending driver acknowledgement.`,
+          note: `Dispatch offer sent to ${offeredIds.length} nearby eligible driver(s) from Ring ${gridResult.selectedRingIndex}. First acceptance claims the incident.`,
           author: 'Grid Discovery Engine',
         });
-
-        // Reserve ambulance so it cannot be double-assigned
-        setAmbulances((prev) =>
-          prev.map((a) => {
-            if (a.id === selectedId) {
-              return {
-                ...a,
-                status: 'reserved',
-                reservedForIncidentId: newId,
-                currentIncidentId: newId,
-              };
-            }
-            return a;
-          })
-        );
-
-        setSelectedAmbulanceId(selectedId);
       } else {
         finalIncident.stage = 'escalated';
         finalIncident.notesHistory.push({
@@ -369,6 +422,104 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return finalIncident;
     },
     [network, facilities, ambulances, routingAlgorithm, routingObjective, gridConfig, logAudit]
+  );
+
+  const declineDispatchOffer = useCallback(
+    (incidentId: string, ambulanceId: string, reason: string) => {
+      const incident = incidents.find((item) => item.id === incidentId);
+      const ambulance = ambulances.find((item) => item.id === ambulanceId);
+      if (!incident || !ambulance || incident.stage !== 'ambulance_searching') return;
+
+      const declinedIds = [...new Set([...(declinedMap[incidentId] || []), ambulanceId])];
+      const remainingOffers = (incident.offeredAmbulanceIds || []).filter((id) => id !== ambulanceId);
+      setDeclinedMap((previous) => ({ ...previous, [incidentId]: declinedIds }));
+      setAmbulances((previous) =>
+        previous.map((item) =>
+          item.id === ambulanceId
+            ? {
+                ...item,
+                declineHistory: [
+                  ...(item.declineHistory || []),
+                  { incidentId, reason, timestamp: new Date().toISOString() },
+                ],
+              }
+            : item
+        )
+      );
+
+      if (remainingOffers.length > 0) {
+        setIncidents((previous) =>
+          previous.map((item) =>
+            item.id === incidentId
+              ? {
+                  ...item,
+                  offeredAmbulanceIds: remainingOffers,
+                  notesHistory: [
+                    {
+                      timestamp: new Date().toISOString(),
+                      note: `${ambulance.callSign} declined the dispatch offer (${reason}). Remaining nearby drivers may still accept.`,
+                      author: `${ambulance.callSign} Driver`,
+                    },
+                    ...item.notesHistory,
+                  ],
+                }
+              : item
+          )
+        );
+        return;
+      }
+
+      const nextWave = searchAmbulanceExpandingGrid(ambulances, incident, network, {
+        config: gridConfig,
+        algorithm: routingAlgorithm,
+        objective: routingObjective,
+        excludedAmbulanceIds: declinedIds,
+      });
+      setLatestGridResult(nextWave);
+      const nextOffers = getNearestOfferGroup(nextWave);
+
+      setIncidents((previous) =>
+        previous.map((item) =>
+          item.id === incidentId
+            ? {
+                ...item,
+                stage: nextOffers.length > 0 ? 'ambulance_searching' : 'escalated',
+                offeredAmbulanceIds: nextOffers,
+                notesHistory: [
+                  {
+                    timestamp: new Date().toISOString(),
+                    note:
+                      nextOffers.length > 0
+                        ? `${ambulance.callSign} declined (${reason}). Dispatch offer expanded to the next nearby driver group.`
+                        : `${ambulance.callSign} declined (${reason}). No eligible driver remains; mutual aid is required.`,
+                    author: 'Grid Discovery Engine',
+                  },
+                  ...item.notesHistory,
+                ],
+              }
+            : item
+        )
+      );
+      logAudit(
+        'driver_action',
+        'Dispatch Offer Declined',
+        ambulance.callSign,
+        { incidentId, ambulanceId, reason },
+        nextOffers.length > 0 ? 'Next Driver Group Notified' : 'Mutual Aid Required',
+        nextWave.selectionReason,
+        incidentId
+      );
+    },
+    [
+      incidents,
+      ambulances,
+      network,
+      gridConfig,
+      routingAlgorithm,
+      routingObjective,
+      declinedMap,
+      logAudit,
+    ]
   );
 
   // Action: Driver Acknowledges Dispatch (Accept or Decline with Reason)
@@ -409,6 +560,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 ...i,
                 stage: 'en_route_scene',
                 assignedAmbulanceId: ambulanceId,
+                offeredAmbulanceIds: [],
                 notesHistory: [
                   {
                     timestamp: new Date().toISOString(),
@@ -714,8 +866,24 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       // Pre-calculate route to hospital for assigned ambulance
       if (inc && hosp && inc.assignedAmbulanceId) {
-        const route = router(network, inc.locationNodeId, hosp.nodeId, routingObjective);
+        const assignedAmbulance = ambulances.find(
+          (ambulance) => ambulance.id === inc.assignedAmbulanceId
+        );
+        const routeSourceNodeId =
+          assignedAmbulance?.currentNodeId || inc.locationNodeId;
+        const route = router(network, routeSourceNodeId, hosp.nodeId, routingObjective);
         setHighlightedRoute(route);
+        setAmbulances((prev) =>
+          prev.map((ambulance) =>
+            ambulance.id === inc.assignedAmbulanceId
+              ? {
+                  ...ambulance,
+                  currentRoutePath: route.path,
+                  routeProgressIndex: 0,
+                }
+              : ambulance
+          )
+        );
       }
 
       logAudit(
@@ -728,7 +896,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         incidentId
       );
     },
-    [incidents, facilities, network, routingAlgorithm, routingObjective, logAudit]
+    [incidents, facilities, ambulances, network, routingAlgorithm, routingObjective, logAudit]
   );
 
   // Action: Hospital Responds to Incoming Emergency
@@ -775,12 +943,31 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const driverMarkPatientLoaded = useCallback(
     (ambulanceId: string, incidentId: string) => {
       const inc = incidents.find((i) => i.id === incidentId);
-      const targetHospitalId = inc?.confirmedHospitalId || inc?.provisionalHospitalId || 'HOSP-TRAUMA-1';
+      if (!inc?.confirmedHospitalId) {
+        logAudit(
+          'driver_action',
+          'Transport Blocked',
+          `Ambulance ${ambulanceId}`,
+          { incidentId },
+          'Waiting for Hospital Acceptance',
+          'Patient loading cannot activate transport until a hospital accepts the incident.',
+          incidentId
+        );
+        return;
+      }
+
+      const targetHospitalId = inc.confirmedHospitalId;
       const hosp = facilities.find((f) => f.id === targetHospitalId);
       const router = routingAlgorithm === 'astar' ? aStar : dijkstra;
+      const ambulance = ambulances.find((item) => item.id === ambulanceId);
 
       const destNodeId = hosp ? hosp.nodeId : 'N-06';
-      const route = router(network, inc?.locationNodeId || 'N-07', destNodeId, routingObjective);
+      const route = router(
+        network,
+        ambulance?.currentNodeId || inc.locationNodeId,
+        destNodeId,
+        routingObjective
+      );
 
       setAmbulances((prev) =>
         prev.map((a) => {
@@ -828,7 +1015,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         incidentId
       );
     },
-    [incidents, facilities, network, routingAlgorithm, routingObjective, logAudit]
+    [incidents, facilities, ambulances, network, routingAlgorithm, routingObjective, logAudit]
   );
 
   // Action: Driver Marks Arrival at Hospital & Closes Incident
@@ -1079,6 +1266,9 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Action: Reset Data
   const resetSimulationData = useCallback(() => {
+    setSyncEnabled(true);
+    setDemoSyncError(null);
+    clearDemoDispatchClaims();
     setNetwork(getInitialCityNetwork());
     const initFac = getInitialFacilities();
     setFacilities(initFac);
@@ -1125,6 +1315,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         latestGridResult,
         policeAlerts,
         auditEvents,
+        demoSyncError,
         setActiveRole,
         setSelectedHospitalId,
         setSelectedAmbulanceId,
@@ -1137,6 +1328,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         updateIncidentObservations,
         dispatchAmbulanceToIncident,
         driverAcknowledgeDispatch,
+        declineDispatchOffer,
         driverStepMovement,
         driverMarkArrivalAtScene,
         driverSubmitOnSceneReport,

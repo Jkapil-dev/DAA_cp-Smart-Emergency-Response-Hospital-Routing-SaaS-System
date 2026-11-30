@@ -25,9 +25,20 @@ import {
   Radio,
 } from 'lucide-react';
 
-export const ReporterDashboard: React.FC = () => {
-  const { network, incidents, createIncident, activeIncident, setActiveIncidentId } =
+interface ReporterDashboardProps {
+  reporterUserId?: string;
+  reporterName?: string;
+}
+
+export const ReporterDashboard: React.FC<ReporterDashboardProps> = ({
+  reporterUserId,
+  reporterName,
+}) => {
+  const { network, incidents, ambulances, createIncident, activeIncident, setActiveIncidentId } =
     useSimulation();
+  const reporterIncidents = reporterUserId
+    ? incidents.filter((incident) => incident.reportedByUserId === reporterUserId)
+    : incidents;
 
   // Form State
   const [selectedLocationNodeId, setSelectedLocationNodeId] = useState('N-07');
@@ -43,7 +54,8 @@ export const ReporterDashboard: React.FC = () => {
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
   const [gpsSimulated, setGpsSimulated] = useState(false);
   const [submittedIncidentId, setSubmittedIncidentId] = useState<string | null>(
-    activeIncident?.id || incidents[0]?.id || null
+    (reporterUserId ? reporterIncidents[0]?.id : activeIncident?.id || reporterIncidents[0]?.id) ||
+      null
   );
 
   const selectedNode = network.nodes.find((n) => n.id === selectedLocationNodeId);
@@ -80,7 +92,7 @@ export const ReporterDashboard: React.FC = () => {
       suspectedMajorInjury,
       trappedInVehicle,
       additionalNotes,
-      callerName: callerName.trim() || undefined,
+      callerName: callerName.trim() || reporterName || undefined,
       callerPhone: callerPhone.trim() || undefined,
       photoUrls,
     };
@@ -88,14 +100,17 @@ export const ReporterDashboard: React.FC = () => {
     const nodeName = selectedNode ? selectedNode.name : `Node ${selectedLocationNodeId}`;
     const title = `Accident @ ${nodeName}`;
 
-    const created = createIncident(title, selectedLocationNodeId, obs);
+    const created = createIncident(title, selectedLocationNodeId, obs, reporterUserId);
     setSubmittedIncidentId(created.id);
   };
 
   const trackedIncident =
-    incidents.find((i) => i.id === submittedIncidentId) ||
-    activeIncident ||
-    incidents[0];
+    reporterIncidents.find((i) => i.id === submittedIncidentId) ||
+    reporterIncidents[0] ||
+    (!reporterUserId ? activeIncident || incidents[0] : undefined);
+  const assignedAmbulance = trackedIncident?.assignedAmbulanceId
+    ? ambulances.find((ambulance) => ambulance.id === trackedIncident.assignedAmbulanceId)
+    : undefined;
 
   // Lifecycle steps for the citizen view
   const stages = [
@@ -433,7 +448,10 @@ export const ReporterDashboard: React.FC = () => {
                 <div className="flex items-center justify-between text-slate-500">
                   <span>Assigned Unit:</span>
                   <span className="font-bold text-slate-800">
-                    {trackedIncident.assignedAmbulanceId ? 'Emergency Ambulance Dispatched' : 'Finding Nearest Available Unit...'}
+                    {assignedAmbulance?.callSign ||
+                      (trackedIncident.assignedAmbulanceId
+                        ? 'Ambulance assigned'
+                        : 'Finding nearest available drivers...')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-500">
@@ -466,10 +484,10 @@ export const ReporterDashboard: React.FC = () => {
           {/* Quick Switcher for Demo */}
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
-              Simulated Incidents in System
+              {reporterUserId ? 'Your Reported Incidents' : 'Simulated Incidents in System'}
             </span>
             <div className="space-y-1.5 max-h-40 overflow-y-auto">
-              {incidents.map((inc) => (
+              {reporterIncidents.map((inc) => (
                 <button
                   key={inc.id}
                   onClick={() => {

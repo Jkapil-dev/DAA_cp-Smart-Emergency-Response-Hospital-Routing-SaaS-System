@@ -20,7 +20,11 @@ import {
   FileText,
 } from 'lucide-react';
 
-export const HospitalDashboard: React.FC = () => {
+interface HospitalDashboardProps {
+  lockedFacilityId?: string;
+}
+
+export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({ lockedFacilityId }) => {
   const {
     facilities,
     selectedHospitalId,
@@ -32,8 +36,9 @@ export const HospitalDashboard: React.FC = () => {
     confirmHospitalDestination,
   } = useSimulation();
 
+  const activeHospitalId = lockedFacilityId || selectedHospitalId;
   const currentHospital =
-    facilities.find((f) => f.id === selectedHospitalId) || facilities[0];
+    facilities.find((f) => f.id === activeHospitalId) || facilities[0];
 
   const incomingRequests = currentHospital.incomingRequests || [];
 
@@ -94,12 +99,12 @@ export const HospitalDashboard: React.FC = () => {
         </div>
 
         {/* Hospital Switcher */}
-        <div>
+        {!lockedFacilityId && <div>
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
             Switch Hospital Coordinator View
           </label>
           <select
-            value={selectedHospitalId}
+            value={activeHospitalId}
             onChange={(e) => setSelectedHospitalId(e.target.value)}
             className="text-xs font-bold bg-slate-800 border border-slate-700 text-slate-100 rounded-lg p-2.5 focus:ring-2 focus:ring-blue-400"
           >
@@ -109,7 +114,7 @@ export const HospitalDashboard: React.FC = () => {
               </option>
             ))}
           </select>
-        </div>
+        </div>}
       </div>
 
       {/* Main Grid: Incoming Emergency Queue (Left) & Resource Census Controls (Right) */}

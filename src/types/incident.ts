@@ -52,6 +52,8 @@ export interface Incident {
   initialObservations: IncidentObservations;
   currentObservations: IncidentObservations;
   severityEvaluation: SeverityEvaluation;
+  reportedByUserId?: string;
+  offeredAmbulanceIds?: string[];
   assignedAmbulanceId?: string;
   provisionalHospitalId?: string;
   confirmedHospitalId?: string;

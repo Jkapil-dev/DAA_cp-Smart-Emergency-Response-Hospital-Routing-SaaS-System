@@ -72,7 +72,7 @@ Hospital selection prioritizes **clinical suitability over simple geographic pro
 
 1. **Stage 1 (Pre-arrival Preparation):**
    - Incident intake and initial severity evaluation.
-   - Dispatch fastest available eligible ambulance (ALS prioritized for critical/severe).
+   - Offer the incident to up to three eligible nearby drivers (ALS prioritized for critical/severe); the first driver to accept claims it.
    - Compute provisional hospital routes in parallel to minimize decision latency.
 2. **Stage 2 (Post-assessment / Patient Pickup):**
    - Field crew submits updated observations and vital signs via on-scene report.
@@ -174,6 +174,14 @@ All 23 tests (18 system scenarios + 5 graph algorithm unit tests) run in Vitest.
 npm run dev
 ```
 Open your browser to `http://localhost:5177/` (or port printed in console).
+
+### Try the Multi-Role Demo
+- Open the development URL in three tabs in the **same browser profile**.
+- Sign in as an Accident Reporter in one tab, an Ambulance Driver in another, and a Hospital Coordinator in the third.
+- Submit an incident from the reporter tab. Eligible nearby drivers receive the offer; the first acceptance updates the shared incident, and other driver tabs lose the offer.
+- Each tab has its own demo persona, while simulation data is synchronized through browser storage.
+
+This is a local demonstration mode, not real authentication. Tabs in the same browser profile share state; separate browser profiles and separate laptops do not. To demonstrate across devices, configure the planned hosted Supabase backend before deployment.
 
 ### Build for Production
 ```bash
