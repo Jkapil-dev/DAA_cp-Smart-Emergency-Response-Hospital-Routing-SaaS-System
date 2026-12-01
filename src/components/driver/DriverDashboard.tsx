@@ -29,6 +29,10 @@ import {
   readDemoDispatchClaims,
   tryClaimDemoIncident,
 } from '../../services/demoDispatchClaims';
+import {
+  getAssignedIncidentForAmbulance,
+  getPendingAmbulanceOffers,
+} from '../../services/dispatchOffers';
 import { CityMapVisualizer } from '../map/CityMapVisualizer';
 
 interface DriverDashboardProps {
@@ -59,18 +63,8 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
   const activeAmbulanceId = lockedAmbulanceId || selectedAmbulanceId;
   const currentAmbulance =
     ambulances.find((a) => a.id === activeAmbulanceId) || ambulances[0];
-  const ambulanceHasActiveAssignment =
-    currentAmbulance &&
-    ['reserved', 'dispatched', 'en_route_scene', 'on_scene', 'transporting'].includes(
-      currentAmbulance.status
-    );
 
-  const assignedIncident = incidents.find(
-    (inc) =>
-      inc.id === currentAmbulance?.currentIncidentId ||
-      inc.id === currentAmbulance?.reservedForIncidentId ||
-      (ambulanceHasActiveAssignment && inc.assignedAmbulanceId === currentAmbulance?.id)
-  );
+  const assignedIncident = getAssignedIncidentForAmbulance(incidents, currentAmbulance);
 
   // Decline modal / reason selector state
   const [showDeclineModal, setShowDeclineModal] = useState(false);
@@ -108,12 +102,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
     };
   }, []);
 
-  const pendingOffers = incidents.filter(
-    (incident) =>
-      incident.stage === 'ambulance_searching' &&
-      incident.offeredAmbulanceIds?.includes(currentAmbulance?.id || '') &&
-      !claims[incident.id]
-  );
+  const pendingOffers = getPendingAmbulanceOffers(incidents, currentAmbulance?.id, claims);
 
   // Field On-Scene Assessment state
   const [showFieldReportModal, setShowFieldReportModal] = useState(false);

@@ -41,6 +41,13 @@ export type DispatchStage =
   | 'completed'
   | 'escalated';
 
+export interface IncidentNoteEntry {
+  timestamp: string;
+  note: string;
+  author: string;
+  location?: string;
+}
+
 export interface Incident {
   id: string;
   title: string;
@@ -60,5 +67,5 @@ export interface Incident {
   rejectedHospitalIds?: string[];
   capacityOverrideConfirmed?: boolean;
   policeAlertId?: string;
-  notesHistory: Array<{ timestamp: string; note: string; author: string }>;
+  notesHistory: IncidentNoteEntry[];
 }
