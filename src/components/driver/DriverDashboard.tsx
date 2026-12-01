@@ -382,8 +382,8 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
             </div>
 
             {/* Live road map: scene route, then hospital route */}
-            {activeRoute && (
-              <div className="space-y-2">
+            <div className="space-y-2">
+              {activeRoute && (
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     {currentAmbulance.status === 'transporting'
@@ -402,14 +402,15 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
                     </span>
                   )}
                 </div>
-                <CityMapVisualizer
-                  customRoute={activeRoute}
-                  interactiveRoadToggling={false}
-                  height="h-[360px]"
-                  initialShowGrid={false}
-                />
-              </div>
-            )}
+              )}
+              <CityMapVisualizer
+                customRoute={activeRoute}
+                focusedIncident={assignedIncident}
+                interactiveRoadToggling={true}
+                height="h-[360px]"
+                initialShowGrid={false}
+              />
+            </div>
 
             {/* Simulated Movement Control */}
             {(currentAmbulance.status === 'en_route_scene' ||
@@ -608,17 +609,25 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({ lockedAmbulanc
           </div>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
-          <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
-            <AmbulanceIcon className="w-6 h-6" />
+        <div className="space-y-5">
+          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
+            <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
+              <AmbulanceIcon className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-800">
+              No Active Dispatch for Unit {currentAmbulance?.callSign}
+            </h3>
+            <p className="text-xs text-slate-500 max-w-sm mx-auto">
+              This unit is stationed at Node {currentAmbulance?.currentNodeId}. When an emergency is
+              reported, the expanding square-grid engine will automatically assign the best candidate.
+            </p>
           </div>
-          <h3 className="text-base font-extrabold text-slate-800">
-            No Active Dispatch for Unit {currentAmbulance?.callSign}
-          </h3>
-          <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            This unit is stationed at Node {currentAmbulance?.currentNodeId}. When an emergency is
-            reported, the expanding square-grid engine will automatically assign the best candidate.
-          </p>
+          <CityMapVisualizer
+            focusedIncident={null}
+            interactiveRoadToggling={true}
+            height="h-[380px]"
+            initialShowGrid={false}
+          />
         </div>
       )}
 

@@ -1,19 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useSimulation } from '../../context/SimulationContext';
 import { GraphNode, GraphEdge, RouteResult } from '../../types/graph';
+import { Incident } from '../../types/incident';
 import { buildGrid, getCellForNode } from '../../engine/gridDiscoveryEngine';
 import {
-  AlertTriangle,
-  Hospital,
-  Cross,
   Navigation,
-  ShieldAlert,
   Info,
-  Maximize2,
-  CheckCircle2,
-  XCircle,
   Grid,
-  Radio,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 
 interface CityMapVisualizerProps {
@@ -23,7 +19,29 @@ interface CityMapVisualizerProps {
   onSelectNode?: (nodeId: string) => void;
   height?: string;
   initialShowGrid?: boolean;
+  focusedIncident?: Incident | null;
 }
+
+interface ViewBoxState {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const DEFAULT_VIEWBOX: ViewBoxState = { x: 0, y: 0, w: 1000, h: 600 };
+const MIN_ZOOM = 0.75;
+const MAX_ZOOM = 4;
+
+const clampViewBox = (vb: ViewBoxState): ViewBoxState => {
+  const minW = DEFAULT_VIEWBOX.w / MAX_ZOOM;
+  const maxW = DEFAULT_VIEWBOX.w / MIN_ZOOM;
+  const w = Math.min(maxW, Math.max(minW, vb.w));
+  const h = w * (DEFAULT_VIEWBOX.h / DEFAULT_VIEWBOX.w);
+  const x = Math.min(DEFAULT_VIEWBOX.w - w * 0.25, Math.max(-w * 0.75, vb.x));
+  const y = Math.min(DEFAULT_VIEWBOX.h - h * 0.25, Math.max(-h * 0.75, vb.y));
+  return { x, y, w, h };
+};
 
 export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
   customRoute,
@@ -32,6 +50,7 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
   onSelectNode,
   height = 'h-[540px]',
   initialShowGrid = true,
+  focusedIncident,
 }) => {
   const {
     network,
@@ -47,8 +66,118 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
   const [hoveredNode, setHoveredNode] = useState<GraphNode | null>(null);
   const [hoveredEdge, setHoveredEdge] = useState<GraphEdge | null>(null);
   const [showGridOverlay, setShowGridOverlay] = useState<boolean>(initialShowGrid);
+  const [viewBox, setViewBox] = useState<ViewBoxState>(DEFAULT_VIEWBOX);
+  const [isPanning, setIsPanning] = useState(false);
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const panStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    vbX: number;
+    vbY: number;
+  } | null>(null);
+  const didDragRef = useRef(false);
+
+  const zoomPercent = Math.round((DEFAULT_VIEWBOX.w / viewBox.w) * 100);
+
+  const zoomBy = useCallback((factor: number, anchorClient?: { x: number; y: number }) => {
+    setViewBox((prev) => {
+      const nextW = prev.w * factor;
+      const clampedW = Math.min(
+        DEFAULT_VIEWBOX.w / MIN_ZOOM,
+        Math.max(DEFAULT_VIEWBOX.w / MAX_ZOOM, nextW)
+      );
+      const clampedH = clampedW * (DEFAULT_VIEWBOX.h / DEFAULT_VIEWBOX.w);
+
+      let anchorX = prev.x + prev.w / 2;
+      let anchorY = prev.y + prev.h / 2;
+
+      if (anchorClient && svgRef.current) {
+        const ctm = svgRef.current.getScreenCTM();
+        if (ctm) {
+          const pt = svgRef.current.createSVGPoint();
+          pt.x = anchorClient.x;
+          pt.y = anchorClient.y;
+          const svgPt = pt.matrixTransform(ctm.inverse());
+          anchorX = svgPt.x;
+          anchorY = svgPt.y;
+        }
+      }
+
+      const scaleRatio = clampedW / prev.w;
+      const nextX = anchorX - (anchorX - prev.x) * scaleRatio;
+      const nextY = anchorY - (anchorY - prev.y) * scaleRatio;
+
+      return clampViewBox({ x: nextX, y: nextY, w: clampedW, h: clampedH });
+    });
+  }, []);
+
+  const handleResetView = useCallback(() => {
+    setViewBox(DEFAULT_VIEWBOX);
+  }, []);
+
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = e.deltaY < 0 ? 0.85 : 1.18;
+      zoomBy(factor, { x: e.clientX, y: e.clientY });
+    };
+
+    svgEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => svgEl.removeEventListener('wheel', onWheel);
+  }, [zoomBy]);
+
+  const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    didDragRef.current = false;
+    panStartRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      vbX: viewBox.x,
+      vbY: viewBox.y,
+    };
+    setIsPanning(true);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const start = panStartRef.current;
+    const svgEl = svgRef.current;
+    if (!start || !svgEl) return;
+
+    const dxPx = e.clientX - start.clientX;
+    const dyPx = e.clientY - start.clientY;
+    if (Math.hypot(dxPx, dyPx) > 4) {
+      didDragRef.current = true;
+    }
+    if (!didDragRef.current) return;
+
+    const rect = svgEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    const scale = Math.min(rect.width / viewBox.w, rect.height / viewBox.h);
+    const dxSvg = dxPx / scale;
+    const dySvg = dyPx / scale;
+
+    setViewBox((prev) =>
+      clampViewBox({
+        ...prev,
+        x: start.vbX - dxSvg,
+        y: start.vbY - dySvg,
+      })
+    );
+  };
+
+  const stopPanning = () => {
+    panStartRef.current = null;
+    setIsPanning(false);
+  };
 
   const displayRoute = customRoute || highlightedRoute;
+  const effectiveIncident = focusedIncident !== undefined ? focusedIncident : activeIncident;
 
   const nodeMap = new Map<string, GraphNode>();
   network.nodes.forEach((n) => nodeMap.set(n.id, n));
@@ -68,8 +197,8 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
 
   // Build grid cells
   const gridCells = buildGrid(network, gridConfig);
-  const incidentCell = activeIncident
-    ? getCellForNode(activeIncident.locationNodeId, network, gridConfig)
+  const incidentCell = effectiveIncident
+    ? getCellForNode(effectiveIncident.locationNodeId, network, gridConfig)
     : null;
 
   return (
@@ -133,9 +262,14 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
 
       {/* SVG Map Canvas */}
       <svg
-        viewBox="0 0 1000 600"
-        className="w-full h-full object-contain"
+        ref={svgRef}
+        viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
+        className={`w-full h-full object-contain ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
         preserveAspectRatio="xMidYMid meet"
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={stopPanning}
+        onMouseLeave={stopPanning}
       >
         <defs>
           {/* Fine pattern */}
@@ -262,7 +396,12 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
               <g
                 key={edge.id}
                 className="cursor-pointer group"
-                onClick={() => {
+                onClick={(e) => {
+                  if (didDragRef.current) {
+                    didDragRef.current = false;
+                    e.stopPropagation();
+                    return;
+                  }
                   if (interactiveRoadToggling) {
                     toggleRoadBlock(edge.id);
                   }
@@ -369,7 +508,7 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
           {network.nodes.map((node) => {
             const isHovered = hoveredNode?.id === node.id;
             const isSelected = selectedNodeId === node.id;
-            const isIncidentHere = activeIncident?.locationNodeId === node.id;
+            const isIncidentHere = effectiveIncident?.locationNodeId === node.id;
 
             const ambulanceHere = ambulances.find((a) => a.currentNodeId === node.id);
             const facilityHere = facilities.find((f) => f.nodeId === node.id);
@@ -378,7 +517,14 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
               <g
                 key={node.id}
                 className="cursor-pointer"
-                onClick={() => onSelectNode?.(node.id)}
+                onClick={(e) => {
+                  if (didDragRef.current) {
+                    didDragRef.current = false;
+                    e.stopPropagation();
+                    return;
+                  }
+                  onSelectNode?.(node.id);
+                }}
                 onMouseEnter={() => setHoveredNode(node)}
                 onMouseLeave={() => setHoveredNode(null)}
               >
@@ -539,6 +685,54 @@ export const CityMapVisualizer: React.FC<CityMapVisualizerProps> = ({
           })}
         </g>
       </svg>
+
+      {/* Bottom-Right Zoom & Reset Controls */}
+      <div
+        className="absolute bottom-12 right-3 z-10 flex items-center gap-1 bg-slate-950/90 backdrop-blur-md p-1 rounded-lg border border-slate-800 shadow-lg"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            zoomBy(0.8);
+          }}
+          aria-label="Zoom in"
+          title="Zoom in"
+          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition"
+        >
+          <ZoomIn className="w-3.5 h-3.5" />
+        </button>
+        <span className="px-1.5 text-[11px] font-mono font-semibold text-slate-300 min-w-[42px] text-center">
+          {zoomPercent}%
+        </span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            zoomBy(1.25);
+          }}
+          aria-label="Zoom out"
+          title="Zoom out"
+          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition"
+        >
+          <ZoomOut className="w-3.5 h-3.5" />
+        </button>
+        <div className="w-px h-4 bg-slate-800 mx-0.5" />
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleResetView();
+          }}
+          aria-label="Reset map view"
+          title="Reset map view"
+          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
       {/* Bottom Map Info Footer */}
       <div className="bg-slate-950/90 border-t border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between text-xs text-slate-400">
