@@ -14,31 +14,31 @@ const roleCards: Array<{
   description: string;
   icon: React.FC<{ className?: string }>;
 }> = [
-  {
-    role: 'reporter',
-    title: 'Accident Reporter',
-    description: 'Report an incident and track its response.',
-    icon: UserRound,
-  },
-  {
-    role: 'driver',
-    title: 'Ambulance Driver',
-    description: 'Review nearby dispatch offers and respond.',
-    icon: Ambulance,
-  },
-  {
-    role: 'hospital',
-    title: 'Hospital Coordinator',
-    description: 'Manage your facility and incoming requests.',
-    icon: Building2,
-  },
-  {
-    role: 'dispatcher',
-    title: 'Dispatcher',
-    description: 'Open the full simulation command center.',
-    icon: ShieldCheck,
-  },
-];
+    {
+      role: 'reporter',
+      title: 'Accident Reporter',
+      description: 'Report an incident and track its response.',
+      icon: UserRound,
+    },
+    {
+      role: 'driver',
+      title: 'Ambulance Driver',
+      description: 'Review nearby dispatch offers and respond.',
+      icon: Ambulance,
+    },
+    {
+      role: 'hospital',
+      title: 'Hospital Coordinator',
+      description: 'Manage your facility and incoming requests.',
+      icon: Building2,
+    },
+    {
+      role: 'dispatcher',
+      title: 'Dispatcher',
+      description: 'Open the full simulation command center.',
+      icon: ShieldCheck,
+    },
+  ];
 
 const iconColors: Record<DemoRole, string> = {
   reporter: 'text-rose-600',
@@ -108,10 +108,10 @@ export const DemoLogin: React.FC<DemoLoginProps> = ({ onLogin }) => {
           </p>
         </div>
 
-        <div className="rounded-xl border border-amber-700/60 bg-amber-950/40 p-4 text-sm text-amber-100">
+        {/* <div className="rounded-xl border border-amber-700/60 bg-amber-950/40 p-4 text-sm text-amber-100">
           <strong>Local demo only:</strong> these role choices are not real authentication. Demo state
           syncs between tabs in the same browser profile; it does not sync across laptops.
-        </div>
+        </div> */}
 
         <form onSubmit={handleLogin} className="bg-white text-slate-900 rounded-2xl p-6 shadow-2xl space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -123,9 +123,8 @@ export const DemoLogin: React.FC<DemoLoginProps> = ({ onLogin }) => {
                   key={card.role}
                   type="button"
                   onClick={() => handleRoleChange(card.role)}
-                  className={`text-left rounded-xl border p-4 transition ${
-                    isSelected ? 'border-blue-600 ring-2 ring-blue-100 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`text-left rounded-xl border p-4 transition ${isSelected ? 'border-blue-600 ring-2 ring-blue-100 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   <Icon className={`w-5 h-5 mb-2 ${iconColors[card.role]}`} />
                   <div className="font-bold text-sm">{card.title}</div>
@@ -147,15 +146,15 @@ export const DemoLogin: React.FC<DemoLoginProps> = ({ onLogin }) => {
               >
                 {role === 'driver'
                   ? INITIAL_AMBULANCES.map((ambulance) => (
-                      <option key={ambulance.id} value={ambulance.id}>
-                        {ambulance.callSign} — {ambulance.type} ({ambulance.id})
-                      </option>
-                    ))
+                    <option key={ambulance.id} value={ambulance.id}>
+                      {ambulance.callSign} — {ambulance.type} ({ambulance.id})
+                    </option>
+                  ))
                   : INITIAL_FACILITIES.map((facility) => (
-                      <option key={facility.id} value={facility.id}>
-                        {facility.name}
-                      </option>
-                    ))}
+                    <option key={facility.id} value={facility.id}>
+                      {facility.name}
+                    </option>
+                  ))}
               </select>
             </label>
           )}
